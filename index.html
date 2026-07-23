@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="MD Reader">
+<title>MD File Reader</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<style>
+  :root {
+    --ink: #17262b;
+    --ink-soft: #5c6b70;
+    --line: #dfe6e8;
+    --surface: #ffffff;
+    --paper: #f5f8f9;
+    --accent: #1a73e8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ink: #e8eef0;
+      --ink-soft: #98a7ac;
+      --line: #2c3a3f;
+      --surface: #16232a;
+      --paper: #0e181d;
+      --accent: #8ab4f8;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Yu Gothic Medium', sans-serif;
+    background: var(--paper);
+    color: var(--ink);
+  }
+  header {
+    position: sticky; top: 0; z-index: 10;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    padding: env(safe-area-inset-top, 12px) 16px 12px;
+    display: flex; align-items: center; gap: 10px;
+  }
+  header h1 { font-size: 1rem; margin: 0; flex: 1; }
+  header button {
+    border: none; background: var(--paper); color: var(--ink);
+    padding: 8px 12px; border-radius: 8px; font-size: 0.85rem;
+  }
+  #signin-area { padding: 60px 24px; text-align: center; }
+  #signin-area button {
+    background: var(--accent); color: #fff; border: none;
+    padding: 12px 22px; border-radius: 10px; font-size: 0.95rem;
+  }
+  #app { display: none; }
+  #search-bar {
+    padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--line);
+  }
+  #search-bar input {
+    width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--paper); color: var(--ink); font-size: 16px;
+  }
+  #file-list { padding: 4px 0; }
+  .file-row {
+    display: flex; flex-direction: column; gap: 2px;
+    padding: 12px 16px; border-bottom: 1px solid var(--line);
+  }
+  .file-row .name { font-size: 0.92rem; font-weight: 600; }
+  .file-row .meta { font-size: 0.72rem; color: var(--ink-soft); }
+  #viewer {
+    display: none; position: fixed; inset: 0; background: var(--surface); z-index: 20;
+    flex-direction: column;
+  }
+  #viewer-head {
+    display: flex; align-items: center; gap: 10px;
+    padding: env(safe-area-inset-top, 12px) 16px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  #viewer-head button { border: none; background: var(--paper); color: var(--ink); padding: 8px 12px; border-radius: 8px; }
+  #viewer-body {
+    flex: 1; overflow-y: auto; padding: 20px 18px 60px;
+    -webkit-overflow-scrolling: touch;
+    line-height: 1.75; font-size: 0.98rem;
+  }
+  #viewer-body h1 { font-size: 1.4rem; }
+  #viewer-body h2 { font-size: 1.2rem; margin-top: 1.6em; }
+  #viewer-body h3 { font-size: 1.05rem; margin-top: 1.4em; }
+  #viewer-body table { width: 100%; border-collapse: collapse; font-size: 0.85rem; display: block; overflow-x: auto; }
+  #viewer-body th, #viewer-body td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; }
+  #viewer-body code { background: var(--paper); padding: 1px 5px; border-radius: 4px; font-size: 0.85em; }
+  #viewer-body pre { background: var(--paper); padding: 12px; border-radius: 8px; overflow-x: auto; }
+  #viewer-body a { color: var(--accent); }
+  #status { padding: 24px; text-align: center; color: var(--ink-soft); font-size: 0.85rem; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>MD File Reader</h1>
+  <button id="btn-signout" style="display:none;">サインアウト</button>
+</header>
+
+<div id="signin-area">
+  <p style="color:var(--ink-soft); margin-bottom:20px;">Googleドライブ内のmdファイルを読みます</p>
+  <button id="btn-signin">Googleでサインイン</button>
+</div>
+
+<div id="app">
+  <div id="search-bar">
+    <input type="text" id="search-input" placeholder="ファイル名で検索(例: project_natona)">
+  </div>
+  <div id="file-list"></div>
+  <div id="status"></div>
+</div>
+
+<div id="viewer">
+  <div id="viewer-head">
+    <button id="btn-close">← 一覧へ</button>
+    <span id="viewer-title" style="font-size:0.85rem; color:var(--ink-soft);"></span>
+  </div>
+  <div id="viewer-body"></div>
+</div>
+
+<script>
+const CLIENT_ID = '363354924642-hoh1ugmvr0h8qprvc8j2gvgikil1tdmq.apps.googleusercontent.com';
+const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+
+let accessToken = null;
+let tokenClient = null;
+let searchTimer = null;
+
+function init() {
+  tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: CLIENT_ID,
+    scope: SCOPE,
+    callback: (resp) => {
+      if (resp.error) {
+        document.getElementById('status').textContent = 'サインインに失敗しました: ' + resp.error;
+        return;
+      }
+      accessToken = resp.access_token;
+      onSignedIn();
+    }
+  });
+}
+
+function onSignedIn() {
+  document.getElementById('signin-area').style.display = 'none';
+  document.getElementById('app').style.display = 'block';
+  document.getElementById('btn-signout').style.display = 'inline-block';
+  loadRecent();
+}
+
+document.getElementById('btn-signin').addEventListener('click', () => {
+  tokenClient.requestAccessToken();
+});
+
+document.getElementById('btn-signout').addEventListener('click', () => {
+  if (accessToken) google.accounts.oauth2.revoke(accessToken, () => {});
+  accessToken = null;
+  document.getElementById('app').style.display = 'none';
+  document.getElementById('signin-area').style.display = 'block';
+  document.getElementById('btn-signout').style.display = 'none';
+});
+
+document.getElementById('search-input').addEventListener('input', (e) => {
+  clearTimeout(searchTimer);
+  const q = e.target.value.trim();
+  searchTimer = setTimeout(() => {
+    if (q.length === 0) loadRecent();
+    else searchFiles(q);
+  }, 350);
+});
+
+function driveQueryBase() {
+  return "(mimeType='text/markdown' or mimeType='text/plain' or name contains '.md') and trashed=false";
+}
+
+async function loadRecent() {
+  setStatus('読み込み中…');
+  const q = encodeURIComponent(driveQueryBase());
+  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=30&fields=files(id,name,modifiedTime,parents)`;
+  const res = await fetch(url, { headers: { Authorization: 'Bearer ' + accessToken } });
+  const data = await res.json();
+  renderList(data.files || []);
+}
+
+async function searchFiles(term) {
+  setStatus('検索中…');
+  const q = encodeURIComponent(`${driveQueryBase()} and name contains '${term.replace(/'/g, "")}'`);
+  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=30&fields=files(id,name,modifiedTime,parents)`;
+  const res = await fetch(url, { headers: { Authorization: 'Bearer ' + accessToken } });
+  const data = await res.json();
+  renderList(data.files || []);
+}
+
+function renderList(files) {
+  const list = document.getElementById('file-list');
+  list.innerHTML = '';
+  if (files.length === 0) {
+    setStatus('該当するファイルが見つかりません');
+    return;
+  }
+  setStatus('');
+  files.forEach(f => {
+    const row = document.createElement('div');
+    row.className = 'file-row';
+    const d = new Date(f.modifiedTime);
+    row.innerHTML = `<span class="name">${escapeHtml(f.name)}</span><span class="meta">更新: ${d.toLocaleDateString('ja-JP')} ${d.toLocaleTimeString('ja-JP', {hour:'2-digit', minute:'2-digit'})}</span>`;
+    row.addEventListener('click', () => openFile(f.id, f.name));
+    list.appendChild(row);
+  });
+}
+
+async function openFile(id, name) {
+  document.getElementById('viewer').style.display = 'flex';
+  document.getElementById('viewer-title').textContent = name;
+  document.getElementById('viewer-body').innerHTML = '<p style="color:var(--ink-soft);">読み込み中…</p>';
+  const url = `https://www.googleapis.com/drive/v3/files/${id}?alt=media`;
+  const res = await fetch(url, { headers: { Authorization: 'Bearer ' + accessToken } });
+  const text = await res.text();
+  document.getElementById('viewer-body').innerHTML = marked.parse(text);
+}
+
+document.getElementById('btn-close').addEventListener('click', () => {
+  document.getElementById('viewer').style.display = 'none';
+});
+
+function setStatus(msg) {
+  document.getElementById('status').textContent = msg;
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+window.addEventListener('load', init);
+</script>
+
+</body>
+</html>
